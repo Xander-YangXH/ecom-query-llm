@@ -1,0 +1,49 @@
+# N6：32B QLoRA（DEVLOG S36）。S35 之后唯一稳定有效的方向是加大基座规模，这里把 14B 换成 32B，其余同 N5。
+# 与 N5 / N1 / E2a 的训练设定相同：4bit NF4 + double quantization、LoRA r16/alpha32 全部线性层、
+# 学习率 1e-4、1 个 epoch、全局 batch 32、每 100 步评测、按验证损失选 checkpoint。
+# 4 × A100 40GB 数据并行，每卡 4 × 累积 2 × 4 卡 = 32（与 N5 相同；试跑 OOM 时改为每卡 2 × 累积 4，全局 batch 不变）。
+# 用 scripts/pbs/train_full.pbs 启动（torchrun，4 卡）。
+model_name_or_path: Qwen/Qwen2.5-32B-Instruct
+stage: sft
+do_train: true
+finetuning_type: lora
+quantization_bit: 4
+quantization_method: bnb
+quantization_type: nf4
+double_quantization: true
+lora_rank: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_target: all
+ddp_find_unused_parameters: false
+
+dataset: esci_rel_train
+eval_dataset: esci_rel_val
+template: qwen
+cutoff_len: 384
+overwrite_cache: true
+preprocessing_num_workers: 8
+
+output_dir: saves/n6
+logging_steps: 10
+plot_loss: true
+
+per_device_train_batch_size: 4
+gradient_accumulation_steps: 2
+learning_rate: 1.0e-4
+num_train_epochs: 1.0
+lr_scheduler_type: cosine
+warmup_ratio: 0.03
+bf16: true
+ddp_timeout: 180000000
+
+per_device_eval_batch_size: 8
+eval_strategy: steps
+eval_steps: 100
+save_strategy: steps
+save_steps: 100
+save_total_limit: 2
+load_best_model_at_end: true
+metric_for_best_model: eval_loss
+greater_is_better: false
+report_to: none

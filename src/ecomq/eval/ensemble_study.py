@@ -13,6 +13,7 @@ clean 的争议集沿用 S18 标题版的委员会（E6 丰富输入三个种子
 4. E2a-dq 三种子集成与 N1（14B，单模型）的报告范围比较（同一 double-quant 打分协议）。
   PYTHONPATH=src python -m ecomq.eval.ensemble_study --cache .cache --output reports/s33-ensembles.json
   PYTHONPATH=src python -m ecomq.eval.ensemble_study --cache .cache --n-bag 50 --output reports/s33-ensembles-bagged.json
+  PYTHONPATH=src python -m ecomq.eval.ensemble_study --s35 --n-bag 50 --output reports/n5/s35-n5-bagged.json   # S35
 """
 import argparse
 import json
@@ -168,9 +169,12 @@ def main():
     ap.add_argument("--n-boot", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--s34", action="store_true", help="S34：只做 E2a 与 N3 两个 6 种子池的比较")
+    ap.add_argument("--s35", action="store_true", help="S35：14B（N5）与 E2a、N3 的比较")
     args = ap.parse_args()
     if args.s34:
         return s34(args)
+    if args.s35:
+        return s35(args)
     st = Study(Path(args.cache), args.mode, args.n_bag)
 
     singles = {m: st.evaluate([m]) for m in MEMBERS}
@@ -257,6 +261,71 @@ def s34(args):
                                           for m in ("full_f1", "merged_f1", "clean_f1", "full_acc", "raw_f1")))
     print("triples (ensemble - member mean):", json.dumps(report["triples"]))
     print("criterion:", report["criterion"])
+
+
+N5_POOL = ["n5-42", "n5-43", "n5-44", "n5-45", "n5-46", "n5-47"]
+N5_MEMBERS = {m: f"n5-14b-s{m[3:]}" for m in N5_POOL}
+
+
+def s35(args):
+    """预注册（DEVLOG S35）：
+    1. 14B 种子 42–44 vs NSCC 上 E2a 种子 42–44：单模型 full 宏 F1 的范围不重叠才算稳定；
+    2. 14B 的全部 3 种子组合 vs N3 的 20 种：一方最小值 > 另一方最大值；
+    3. 14B 单模型 vs N3 3 种子集成：报告范围和两两胜率，不设判定。
+    缓存里只有部分 14B 种子时只用已有的（预览用；正式结论要 6 个种子）。"""
+    cache = Path(args.cache)
+    n5 = [m for m in N5_POOL if (cache / f"scores/{N5_MEMBERS[m]}-test.jsonl").exists()]
+    members = {m: MEMBERS[m] for m in E2A_POOL + N3_POOL[:3]} | S34_MEMBERS | {m: N5_MEMBERS[m] for m in n5}
+    st = Study(cache, args.mode, args.n_bag, members)
+    singles = {m: st.evaluate([m]) for m in members}
+    report = {"mode": args.mode, "n_bag": args.n_bag, "n5_seeds": n5, "singles": singles, "pools": {}}
+
+    def pool_stats(pool, k):
+        combos = list(combinations(pool, k))
+        rows = [singles[c[0]] if k == 1 else st.evaluate(list(c)) for c in combos]
+        return ({n: span(rows, p) for n, p in PATHS.items()},
+                [{"members": list(c), **{n: r[p[0]][p[1]] for n, p in PATHS.items()}} for c, r in zip(combos, rows)])
+
+    pools = {"E2a-NSCC": E2A_POOL[3:], "E2a": E2A_POOL, "N3": N3_POOL, "N5-14B": n5}
+    for name, pool in pools.items():
+        report["pools"][name] = {}
+        for k in (1, 3, len(pool)):
+            if k > len(pool) or f"k{k}" in report["pools"][name]:
+                continue
+            report["pools"][name][f"k{k}"], report["pools"][name][f"k{k}_all"] = pool_stats(pool, k)
+
+    def compare(a, b):
+        """a 的每一项都 > b 的每一项才算 met；同时给出两两胜率（a > b 的比例）。"""
+        out = {}
+        for n in PATHS:
+            x, y = [r[n] for r in a], [r[n] for r in b]
+            out[n] = {"a_min": round(min(x), 4), "a_max": round(max(x), 4), "b_min": round(min(y), 4),
+                      "b_max": round(max(y), 4), "met": min(x) > max(y),
+                      "a_beats_b_pairs": round(float(np.mean([u > v for u in x for v in y])), 4)}
+        return out
+
+    P = report["pools"]
+    n5_first3 = [r for r in P["N5-14B"]["k1_all"] if r["members"][0] in N5_POOL[:3]]
+    report["criteria"] = {
+        "1_n5_s42-44_vs_e2a_nscc": compare(n5_first3, P["E2a-NSCC"]["k1_all"]),
+        "1b_n5_singles_vs_e2a_6seeds": compare(P["N5-14B"]["k1_all"], P["E2a"]["k1_all"]),
+        "3_n5_singles_vs_n3_k3": compare(P["N5-14B"]["k1_all"], P["N3"]["k3_all"]),
+    }
+    if len(n5) >= 3:
+        report["criteria"]["2_n5_k3_vs_n3_k3"] = compare(P["N5-14B"]["k3_all"], P["N3"]["k3_all"])
+        st.evaluate(n5[:3])
+        report["n5_triple_vs_members"] = st.paired_bootstrap(n5[:3], args.n_boot, args.seed)
+    Path(args.output).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    for name, v in P.items():
+        for k in sorted(x for x in v if not x.endswith("_all")):
+            print(f"{name:9s} {k:3s}", "  ".join(f"{m} {v[k][m]['mean']:.4f} [{v[k][m]['min']:.4f},{v[k][m]['max']:.4f}]"
+                                            for m in ("full_f1", "merged_f1", "clean_f1", "full_acc", "raw_f1",
+                                                      "complement_ap", "irrelevant_ap")))
+    for c, v in report["criteria"].items():
+        print(c, "  ".join(f"{n}: met={d['met']} win={d['a_beats_b_pairs']:.2f}" for n, d in v.items()))
+    if "n5_triple_vs_members" in report:
+        print("n5 triple vs members:", json.dumps(report["n5_triple_vs_members"]))
 
 
 if __name__ == "__main__":

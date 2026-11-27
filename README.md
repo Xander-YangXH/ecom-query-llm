@@ -58,6 +58,18 @@ E2a 的三个 adapter 已在 CCDS 上按 N1 相同的协议（NF4、bf16 compute
 
 **S34：N3 再加 3 个种子确认。** 新的 3 个种子（45–47）组成的集成也比成员高 1.3（CI 不含 0），提升复现。N3 与 E2a 各 6 个种子、各 20 种 3 种子组合：N3 均值 0.5660，E2a 均值 0.5507。按预注册标准（bagged 偏置下 N3 最小值 > E2a 最大值）以 0.5555 对 0.5551 **勉强成立**，单次搜偏置下不成立。6 个 N3 种子全部集成达到宏 F1 0.5703、merged 0.6066，是项目最好结果，代价是 6 倍的 7B 推理。报告见 `reports/s34-n3-pool*.json`。
 
+**S35 / N5：14B QLoRA 在 NSCC 上重跑 6 个种子。** 训练设定同 N1，改为 4 卡数据并行；打分协议与 NSCC 上的 E2a 对照组相同，可以配对比较。下表是先验调整后的 full 宏 F1（bagged 偏置），均值 [范围]：
+
+| 系统 | 宏 F1 | merged | 准确率 | complement AP |
+|---|---|---|---|---|
+| E2a 7B QLoRA（NSCC 3 个种子） | 0.5473 [0.5438, 0.5525] | 0.5849 | 0.7282 | 0.320 |
+| N3 7B 全参数，单模型 | 0.5546 [0.5497, 0.5584] | 0.5947 | 0.7323 | 0.329 |
+| **N5 14B QLoRA，单模型（6 个种子）** | **0.5635 [0.5551, 0.5674]** | 0.6051 | 0.7407 | 0.352 |
+| N3 3 种子集成（20 种组合） | 0.5660 [0.5555, 0.5726] | 0.6039 | 0.7384 | 0.345 |
+| N5 3 种子集成（20 种组合） | 0.5661 [0.5608, 0.5705] | 0.6080 | 0.7426 | 0.358 |
+
+14B 对 7B QLoRA 的提升按预注册标准稳定成立（范围不重叠），复现了 N1。14B 单模型在宏 F1 上接近 N3 三模型集成（约低 0.25 个百分点），准确率和 complement 排序更好，推理成本只有它的 2/3，所以**部署首选 14B 单模型**。14B 的集成几乎没有收益：3 种子集成只高 0.4 个百分点，置信区间含 0。报告见 [`reports/n5/`](reports/n5/)。
+
 ## 方法要点
 
 - **训练**：LLaMA-Factory 0.9.5，QLoRA（4bit NF4，r=16，alpha=32，全部线性层，可训练参数 0.53%），只对回复计损失；训练与推理的提示词由同一个函数生成，并有单测锁定（P1）。
@@ -78,7 +90,7 @@ src/ecomq/eval/       score_labels（标签打分）、score_labels_cot、prior_
                       noise_aware、ranking、metrics、generate_hf
 src/ecomq/analysis/   es_audit（标注审计：抽样、生成 Excel 盲评表、评分）
 scripts/slurm/        CCDS 作业脚本与各实验的调度脚本（run_e*.sh）
-scripts/pbs/          NSCC ASPIRE2A 的 PBS 作业（单卡训练、4 卡全参数训练、打分）与 run_n0.sh / run_n3.sh
+scripts/pbs/          NSCC ASPIRE2A 的 PBS 作业（单卡训练、4 卡全参数训练、打分）与 run_n0.sh / run_n3.sh / run_n5.sh
 scripts/autodl/       N1 单卡 AutoDL：环境检查、数据审计、模型下载、smoke/N0 gate、三种子训练与统一评估
 scripts/              环境安装、模型与数据下载、代码同步（remote.sh）、本地分析缓存（local_cache.sh）、提交前检查（check_leaks.sh）
 analysis/             es_audit（E↔S）、ci_audit（complement / irrelevant）两份盲评材料
@@ -86,6 +98,7 @@ reports/              各实验的指标与对比 JSON（小文件，进 git）
 reports/n1/           N1 三种子结果、训练摘要、数据/模型 provenance 与组员阅读入口
 reports/nscc/         NSCC 上 E2a 三个种子（N0 复现 + 7B 对照组）
 reports/n3/           N3 7B 全参数微调：五档学习率（seed 42）与 lr 5e-6 的三个种子
+reports/n5/           N5 14B QLoRA 六个种子与 S35 比较（E2a / N3 / 14B 单模型与集成）
 docs/                 DEVLOG、LABELS、WORKFLOW、N1 AutoDL 指南
 demo/                 前端演示（静态网页与数据，build_data.py 生成数据）
 REPORT.md             课程报告：全部实验结果、结论与局限
@@ -145,6 +158,7 @@ scripts/pbs/submit.sh prepare_data      # 生成的数据 sha256 与 CCDS 完全
 bash scripts/pbs/run_n0.sh              # E2a seed 42：训练 → 调参集 / 测试集打分
 SEED=43 bash scripts/pbs/run_n0.sh      # 其他种子
 LR=5e-6 SEED=42 bash scripts/pbs/run_n3.sh   # N3：4 卡全参数微调 → 打分（需要 .env 里的 CUDA_HOME 和 DeepSpeed）
+SEED=42 bash scripts/pbs/run_n5.sh            # N5：14B QLoRA 4 卡数据并行 → 打分
 ```
 
 E2a 三个种子在 NSCC 上全部重跑（DEVLOG S30、S31）：先验调整后宏 F1 均值 0.5487，范围 [0.5372, 0.5568]；CCDS 为 0.5479，范围 [0.5405, 0.5538]。两边均值只差 0.08 个百分点，单个种子的差别与种子之间的波动同一量级。NSCC 上的新实验以这三个种子为 7B 对照组。报告见 `reports/nscc/`。

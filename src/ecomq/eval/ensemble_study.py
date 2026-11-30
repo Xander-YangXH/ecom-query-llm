@@ -14,6 +14,7 @@ clean 的争议集沿用 S18 标题版的委员会（E6 丰富输入三个种子
   PYTHONPATH=src python -m ecomq.eval.ensemble_study --cache .cache --output reports/s33-ensembles.json
   PYTHONPATH=src python -m ecomq.eval.ensemble_study --cache .cache --n-bag 50 --output reports/s33-ensembles-bagged.json
   PYTHONPATH=src python -m ecomq.eval.ensemble_study --s35 --n-bag 50 --output reports/n5/s35-n5-bagged.json   # S35
+  PYTHONPATH=src python -m ecomq.eval.ensemble_study --s36 --n-bag 50 --output reports/n6/s36-n6-bagged.json   # S36
 """
 import argparse
 import json
@@ -170,11 +171,14 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--s34", action="store_true", help="S34：只做 E2a 与 N3 两个 6 种子池的比较")
     ap.add_argument("--s35", action="store_true", help="S35：14B（N5）与 E2a、N3 的比较")
+    ap.add_argument("--s36", action="store_true", help="S36：32B（N6）与 14B、N3 的比较")
     args = ap.parse_args()
     if args.s34:
         return s34(args)
     if args.s35:
         return s35(args)
+    if args.s36:
+        return s36(args)
     st = Study(Path(args.cache), args.mode, args.n_bag)
 
     singles = {m: st.evaluate([m]) for m in MEMBERS}
@@ -326,6 +330,59 @@ def s35(args):
         print(c, "  ".join(f"{n}: met={d['met']} win={d['a_beats_b_pairs']:.2f}" for n, d in v.items()))
     if "n5_triple_vs_members" in report:
         print("n5 triple vs members:", json.dumps(report["n5_triple_vs_members"]))
+
+
+N6_POOL = ["n6-42", "n6-43", "n6-44"]
+N6_MEMBERS = {m: f"n6-32b-s{m[3:]}" for m in N6_POOL}
+
+
+def s36(args):
+    """预注册（DEVLOG S36）：
+    1. 32B 三个种子 vs 14B 六个种子：单模型 full 宏 F1 的范围不重叠才算稳定提升；
+    2. 32B 单模型 vs N3 / N5 的 6 种子集成：报告是否全部高于，不设判定；
+    3. 同时报告 merged、clean、raw 和排序指标。
+    另附（预注册之外）：32B 3 种子集成，仅作参考。"""
+    cache = Path(args.cache)
+    members = ({m: MEMBERS[m] for m in N3_POOL[:3]} | S34_MEMBERS | dict(N5_MEMBERS) | dict(N6_MEMBERS))
+    st = Study(cache, args.mode, args.n_bag, members)
+    singles = {m: st.evaluate([m]) for m in members}
+    rows = lambda pool: [{"members": [m], **{n: singles[m][p[0]][p[1]] for n, p in PATHS.items()}} for m in pool]
+    flat = lambda r: {n: r[p[0]][p[1]] for n, p in PATHS.items()}
+    ens = {"N3-k6": st.evaluate(N3_POOL), "N5-k6": st.evaluate(N5_POOL), "N6-k3": st.evaluate(N6_POOL)}
+    report = {"mode": args.mode, "n_bag": args.n_bag, "singles": singles,
+              "pools": {"N3": {"k1": {n: span([singles[m] for m in N3_POOL], p) for n, p in PATHS.items()}},
+                        "N5-14B": {"k1": {n: span([singles[m] for m in N5_POOL], p) for n, p in PATHS.items()}},
+                        "N6-32B": {"k1": {n: span([singles[m] for m in N6_POOL], p) for n, p in PATHS.items()}}},
+              "ensembles": ens}
+
+    def compare(a, b):
+        out = {}
+        for n in PATHS:
+            x, y = [r[n] for r in a], [r[n] for r in b]
+            out[n] = {"a_min": round(min(x), 4), "a_max": round(max(x), 4), "b_min": round(min(y), 4),
+                      "b_max": round(max(y), 4), "met": min(x) > max(y),
+                      "a_beats_b_pairs": round(float(np.mean([u > v for u in x for v in y])), 4)}
+        return out
+
+    report["criteria"] = {
+        "1_n6_singles_vs_n5_singles": compare(rows(N6_POOL), rows(N5_POOL)),
+        "2a_n6_singles_vs_n3_k6": compare(rows(N6_POOL), [flat(ens["N3-k6"])]),
+        "2b_n6_singles_vs_n5_k6": compare(rows(N6_POOL), [flat(ens["N5-k6"])]),
+        "extra_n6_k3_vs_n3_k6": compare([flat(ens["N6-k3"])], [flat(ens["N3-k6"])]),
+    }
+    report["n6_triple_vs_members"] = st.paired_bootstrap(N6_POOL, args.n_boot, args.seed)
+    Path(args.output).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    for name, v in report["pools"].items():
+        print(f"{name:7s} k1", "  ".join(f"{m} {v['k1'][m]['mean']:.4f} [{v['k1'][m]['min']:.4f},{v['k1'][m]['max']:.4f}]"
+                                        for m in PATHS))
+    for m in N6_POOL:
+        print(m, "  ".join(f"{n} {v:.4f}" for n, v in flat(singles[m]).items()))
+    for name, r in ens.items():
+        print(name, "  ".join(f"{n} {v:.4f}" for n, v in flat(r).items()))
+    for c, v in report["criteria"].items():
+        print(c, "  ".join(f"{n}: met={d['met']} win={d['a_beats_b_pairs']:.2f}" for n, d in v.items()))
+    print("n6 triple vs members:", json.dumps(report["n6_triple_vs_members"]))
 
 
 if __name__ == "__main__":

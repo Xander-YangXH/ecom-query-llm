@@ -92,7 +92,7 @@ src/ecomq/eval/       score_labels（标签打分）、score_labels_cot、prior_
                       noise_aware、ranking、metrics、generate_hf
 src/ecomq/analysis/   es_audit（标注审计：抽样、生成 Excel 盲评表、评分）
 scripts/slurm/        CCDS 作业脚本与各实验的调度脚本（run_e*.sh）
-scripts/pbs/          NSCC ASPIRE2A 的 PBS 作业（单卡训练、4 卡全参数训练、打分）与 run_n0.sh / run_n3.sh / run_n5.sh / run_n6.sh
+scripts/pbs/          NSCC ASPIRE2A 的 PBS 作业（单卡训练、4 卡全参数训练、打分）与 run_n0.sh / run_n3.sh / run_n5.sh / run_n6.sh / run_n7.sh
 scripts/autodl/       N1 单卡 AutoDL：环境检查、数据审计、模型下载、smoke/N0 gate、三种子训练与统一评估
 scripts/              环境安装、模型与数据下载、代码同步（remote.sh）、本地分析缓存（local_cache.sh）、提交前检查（check_leaks.sh）
 analysis/             es_audit（E↔S）、ci_audit（complement / irrelevant）两份盲评材料
@@ -163,6 +163,7 @@ SEED=43 bash scripts/pbs/run_n0.sh      # 其他种子
 LR=5e-6 SEED=42 bash scripts/pbs/run_n3.sh   # N3：4 卡全参数微调 → 打分（需要 .env 里的 CUDA_HOME 和 DeepSpeed）
 SEED=42 bash scripts/pbs/run_n5.sh            # N5：14B QLoRA 4 卡数据并行 → 打分
 SEED=42 bash scripts/pbs/run_n6.sh            # N6：32B QLoRA 4 卡数据并行 → 打分
+scripts/pbs/submit.sh prepare_grow && SEED=42 bash scripts/pbs/run_n7.sh   # N7：200k 训练集 → 32B QLoRA
 ```
 
 E2a 三个种子在 NSCC 上全部重跑（DEVLOG S30、S31）：先验调整后宏 F1 均值 0.5487，范围 [0.5372, 0.5568]；CCDS 为 0.5479，范围 [0.5405, 0.5538]。两边均值只差 0.08 个百分点，单个种子的差别与种子之间的波动同一量级。NSCC 上的新实验以这三个种子为 7B 对照组。报告见 `reports/nscc/`。

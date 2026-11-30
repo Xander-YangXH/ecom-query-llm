@@ -1,0 +1,29 @@
+#!/bin/bash
+# 数据处理作业（CPU）：按 E4 的方法（DEVLOG S13/S14）把 E2a 的 20k 训练集嵌套扩充到 50k → 100k → 200k。
+# 验证集与 E1 逐字节相同；扩充时排除验证集、官方测试划分和调参集的全部 query。N7（DEVLOG S37）用 200k。
+# 最后打印三份训练集的 sha256，与 CCDS 上 E4 当时生成的版本核对（见 DEVLOG S37）。
+#   scripts/pbs/submit.sh prepare_grow
+#PBS -N ecomq-prepgrow
+#PBS -q normal
+#PBS -l select=1:ncpus=4:mem=32gb
+#PBS -l walltime=01:00:00
+#PBS -j oe
+#PBS -o logs/
+set -eo pipefail
+source "${PBS_O_WORKDIR:?}/scripts/pbs/common.sh"
+
+TUNE="$DATA_ROOT/esci_tune/splits/tune.jsonl"
+START=$SECONDS
+prev="$DATA_ROOT/e1_relevance/splits/train.jsonl"
+for spec in 50k:12500 100k:25000 200k:50000; do
+  size=${spec%%:*}; q=${spec##*:}; out="$DATA_ROOT/esci_train$size"
+  python -m ecomq.data.prepare_esci --out-dir "$out" --train-queries "$q" --grow-from "$prev" \
+    --exclude-queries-from "$TUNE" --skip-test
+  cmp "$DATA_ROOT/e1_relevance/splits/val.jsonl" "$out/splits/val.jsonl"
+  prev="$out/splits/train.jsonl"
+done
+for size in 50k 100k 200k; do
+  f="$DATA_ROOT/esci_train$size/splits/train.jsonl"
+  echo "sha256 $size $(sha256sum "$f" | cut -d' ' -f1) rows $(wc -l < "$f")"
+done
+echo "prepare_grow: $((SECONDS - START))s"

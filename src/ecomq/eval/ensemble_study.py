@@ -15,6 +15,7 @@ clean 的争议集沿用 S18 标题版的委员会（E6 丰富输入三个种子
   PYTHONPATH=src python -m ecomq.eval.ensemble_study --cache .cache --n-bag 50 --output reports/s33-ensembles-bagged.json
   PYTHONPATH=src python -m ecomq.eval.ensemble_study --s35 --n-bag 50 --output reports/n5/s35-n5-bagged.json   # S35
   PYTHONPATH=src python -m ecomq.eval.ensemble_study --s36 --n-bag 50 --output reports/n6/s36-n6-bagged.json   # S36
+  PYTHONPATH=src python -m ecomq.eval.ensemble_study --s37 --n-bag 50 --output reports/n7/s37-n7-bagged.json   # S37
 """
 import argparse
 import json
@@ -172,6 +173,7 @@ def main():
     ap.add_argument("--s34", action="store_true", help="S34：只做 E2a 与 N3 两个 6 种子池的比较")
     ap.add_argument("--s35", action="store_true", help="S35：14B（N5）与 E2a、N3 的比较")
     ap.add_argument("--s36", action="store_true", help="S36：32B（N6）与 14B、N3 的比较")
+    ap.add_argument("--s37", action="store_true", help="S37：32B × 200k（N7）与 32B × 20k（N6）的比较")
     args = ap.parse_args()
     if args.s34:
         return s34(args)
@@ -179,6 +181,8 @@ def main():
         return s35(args)
     if args.s36:
         return s36(args)
+    if args.s37:
+        return s37(args)
     st = Study(Path(args.cache), args.mode, args.n_bag)
 
     singles = {m: st.evaluate([m]) for m in MEMBERS}
@@ -383,6 +387,54 @@ def s36(args):
     for c, v in report["criteria"].items():
         print(c, "  ".join(f"{n}: met={d['met']} win={d['a_beats_b_pairs']:.2f}" for n, d in v.items()))
     print("n6 triple vs members:", json.dumps(report["n6_triple_vs_members"]))
+
+
+N7_POOL = ["n7-42", "n7-43", "n7-44"]
+N7_MEMBERS = {m: f"n7-32b-200k-s{m[3:]}" for m in N7_POOL}
+
+
+def s37(args):
+    """预注册（DEVLOG S37）：
+    1. 种子 42 的 full 宏 F1（bagged）> N6 三个种子的最大值，才补种子 43、44；
+    2. 三个种子到齐后：32B-200k vs N6（32B-20k），范围不重叠才算稳定提升；
+    3. 同时报告 merged、clean、raw、准确率和排序指标。
+    缓存里只有部分种子时只用已有的。"""
+    cache = Path(args.cache)
+    n7 = [m for m in N7_POOL if (cache / f"scores/{N7_MEMBERS[m]}-test.jsonl").exists()]
+    members = dict(N5_MEMBERS) | dict(N6_MEMBERS) | {m: N7_MEMBERS[m] for m in n7}
+    st = Study(cache, args.mode, args.n_bag, members)
+    singles = {m: st.evaluate([m]) for m in members}
+    flat = lambda r: {n: r[p[0]][p[1]] for n, p in PATHS.items()}
+    rows = lambda pool: [{"members": [m], **flat(singles[m])} for m in pool]
+    report = {"mode": args.mode, "n_bag": args.n_bag, "n7_seeds": n7, "singles": singles,
+              "pools": {name: {"k1": {n: span([singles[m] for m in pool], p) for n, p in PATHS.items()}}
+                        for name, pool in (("N5-14B", N5_POOL), ("N6-32B-20k", N6_POOL), ("N7-32B-200k", n7))}}
+
+    def compare(a, b):
+        out = {}
+        for n in PATHS:
+            x, y = [r[n] for r in a], [r[n] for r in b]
+            out[n] = {"a_min": round(min(x), 4), "a_max": round(max(x), 4), "b_min": round(min(y), 4),
+                      "b_max": round(max(y), 4), "met": min(x) > max(y),
+                      "a_beats_b_pairs": round(float(np.mean([u > v for u in x for v in y])), 4)}
+        return out
+
+    crit = {}
+    if "n7-42" in n7:
+        crit["1_n7_s42_vs_n6_max"] = compare(rows(["n7-42"]), rows(N6_POOL))
+    if len(n7) == 3:
+        crit["2_n7_singles_vs_n6_singles"] = compare(rows(n7), rows(N6_POOL))
+        report["ensembles"] = {"N7-k3": st.evaluate(n7)}
+    report["criteria"] = crit
+    Path(args.output).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    for name, v in report["pools"].items():
+        print(f"{name:12s} k1", "  ".join(f"{m} {v['k1'][m]['mean']:.4f} [{v['k1'][m]['min']:.4f},{v['k1'][m]['max']:.4f}]"
+                                         for m in PATHS))
+    for m in N6_POOL + n7:
+        print(m, "  ".join(f"{n} {v:.4f}" for n, v in flat(singles[m]).items()))
+    for c, v in crit.items():
+        print(c, "  ".join(f"{n}: met={d['met']} win={d['a_beats_b_pairs']:.2f}" for n, d in v.items()))
 
 
 if __name__ == "__main__":
